@@ -180,3 +180,14 @@ def test_load_config_reads_dune_build_settings(monkeypatch) -> None:
 def test_rocq_lsp_settings_enable_execution_and_performance_information() -> None:
     assert rocq_lsp_settings(100)["send_execinfo"] is True
     assert rocq_lsp_settings(100)["send_perf_data"] is True
+
+
+def test_load_config_reads_max_sessions(monkeypatch) -> None:
+    monkeypatch.setenv("ROCQ_LSP_MAX_SESSIONS", "3")
+    assert load_config().max_sessions == 3
+
+    monkeypatch.setenv("ROCQ_LSP_MAX_SESSIONS", "-1")
+    assert load_config().max_sessions == 0
+
+    monkeypatch.delenv("ROCQ_LSP_MAX_SESSIONS")
+    assert load_config().max_sessions == 0

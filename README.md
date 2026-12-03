@@ -118,6 +118,11 @@ All optional; defaults in parentheses.
 - `ROCQ_LSP_MAX_ERRORS` (`1000000`): max errors `coq-lsp` collects
 - `ROCQ_LSP_IDLE_TTL_SECONDS` (`1800`): idle time before cached sessions are
   stopped
+- `ROCQ_LSP_MAX_SESSIONS` (`0`, no limit): maximum number of cached file
+  sessions, each one `coq-lsp` process; when a new one is needed, the least
+  recently used idle sessions are stopped first. Each session keeps its file's
+  proof states in memory, so on a large development a few sessions can take
+  several GB.
 - `ROCQ_LSP_DUNE_BUILD` (`1`): build dune dependencies before checks; `0`
   disables
 - `ROCQ_LSP_DUNE_TIMEOUT` (`55`, max `3600`): limit per dune detection or build

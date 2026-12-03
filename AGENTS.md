@@ -30,7 +30,8 @@ string.
   Tool handlers render internal result models before returning MCP output.
 - `src/rocq_solid_mcp/manager.py` is the orchestration layer. It resolves files,
   infers workspaces from `_RocqProject` or `_CoqProject`, keeps cached
-  sessions per resolved file path, evicts idle sessions, reads files, routes
+  sessions per resolved file path, evicts idle and least recently used
+  sessions, reads files, routes
   check and `run_at` requests, and converts outcomes into `CheckResult` or
   `RunAtResult`.
 - `src/rocq_solid_mcp/session.py` owns the lifecycle for one file-scoped,
@@ -263,7 +264,10 @@ the session, notification, and version state alive so repeated calls for changed
 files can use rocq-lsp's incremental checking behavior. Idle sessions are
 cleaned up by the MCP server's background reaper and opportunistically during
 check calls after `ROCQ_LSP_IDLE_TTL_SECONDS`; sessions that are checking or
-queued for a check are not stopped.
+queued for a check are not stopped. With `ROCQ_LSP_MAX_SESSIONS` set, a
+request that needs a new session first stops the least recently used idle
+sessions until fewer than that many remain; busy sessions are never stopped
+for this, so the limit can be exceeded while all cached sessions are busy.
 
 Timeout and cancellation handling has three layers:
 
@@ -307,6 +311,8 @@ The server reads these environment variables:
 - `ROCQ_LSP_MAX_ERRORS`, default `1000000`
 - `ROCQ_LSP_WORKSPACE`, optional workspace override
 - `ROCQ_LSP_IDLE_TTL_SECONDS`, default `1800`
+- `ROCQ_LSP_MAX_SESSIONS`, default `0` (no limit); the maximum number of
+  cached file sessions, each one `coq-lsp` process
 - `ROCQ_LSP_DUNE_BUILD`, default `1`; set to `0` to disable automatic dune
   dependency builds before check calls
 - `ROCQ_LSP_DUNE_TIMEOUT`, default `55`, capped at `3600`; limits each dune

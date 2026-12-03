@@ -229,6 +229,7 @@ class FakeManager(RocqLspManager):
         notifications: SpyNotificationStore,
         workspace: Path | None,
         idle_ttl_seconds: float = 1800,
+        max_sessions: int = 0,
         command_seconds: float | None = None,
         request_seconds_after_error: float | None = None,
         dune_build_result: DuneBuildResult | None = None,
@@ -244,6 +245,7 @@ class FakeManager(RocqLspManager):
             max_errors=1000000,
             workspace=workspace,
             idle_ttl_seconds=idle_ttl_seconds,
+            max_sessions=max_sessions,
         )
         super().__init__(config=config)
         self.client = client
@@ -1967,6 +1969,122 @@ async def test_checkout_retries_when_waiting_on_reset_session(tmp_path: Path) ->
     finally:
         replacement.lock.release()
         await manager._release_session(replacement)
+
+
+def _cached_session(
+    manager: FakeManager,
+    notifications: SpyNotificationStore,
+    workspace: Path,
+    last_used_at: float,
+) -> tuple[FakeSession, FakeClient]:
+    client = FakeClient(notifications)
+    session = FakeSession(
+        workspace=workspace,
+        config=manager.config,
+        client=client,
+        notifications=notifications,
+    )
+    session.last_used_at = last_used_at
+    return session, client
+
+
+@pytest.mark.asyncio
+async def test_max_sessions_evicts_least_recently_used_idle_session(
+    tmp_path: Path,
+) -> None:
+    notifications = SpyNotificationStore()
+    manager = FakeManager(
+        FakeClient(notifications), notifications, tmp_path, max_sessions=2
+    )
+    now = time.monotonic()
+    old, old_client = _cached_session(manager, notifications, tmp_path, now - 20)
+    recent, recent_client = _cached_session(
+        manager, notifications, tmp_path, now - 10
+    )
+    manager._sessions[tmp_path / "Old.v"] = old
+    manager._sessions[tmp_path / "Recent.v"] = recent
+
+    new_file = tmp_path / "New.v"
+    session, created = await manager._checkout_session(new_file, tmp_path)
+    session.lock.release()
+    await manager._release_session(session)
+
+    assert created is True
+    assert set(manager._sessions) == {tmp_path / "Recent.v", new_file}
+    assert old_client.closed is True
+    assert recent_client.closed is False
+
+
+@pytest.mark.asyncio
+async def test_max_sessions_keeps_busy_sessions(tmp_path: Path) -> None:
+    notifications = SpyNotificationStore()
+    manager = FakeManager(
+        FakeClient(notifications), notifications, tmp_path, max_sessions=2
+    )
+    now = time.monotonic()
+    locked, locked_client = _cached_session(
+        manager, notifications, tmp_path, now - 20
+    )
+    queued, queued_client = _cached_session(
+        manager, notifications, tmp_path, now - 10
+    )
+    queued.active_requests = 1
+    manager._sessions[tmp_path / "Locked.v"] = locked
+    manager._sessions[tmp_path / "Queued.v"] = queued
+    await locked.lock.acquire()
+
+    new_file = tmp_path / "New.v"
+    try:
+        session, _created = await manager._checkout_session(new_file, tmp_path)
+        session.lock.release()
+        await manager._release_session(session)
+    finally:
+        locked.lock.release()
+
+    assert set(manager._sessions) == {
+        tmp_path / "Locked.v",
+        tmp_path / "Queued.v",
+        new_file,
+    }
+    assert locked_client.closed is False
+    assert queued_client.closed is False
+
+
+@pytest.mark.asyncio
+async def test_max_sessions_reuses_cached_session_without_eviction(
+    tmp_path: Path,
+) -> None:
+    notifications = SpyNotificationStore()
+    manager = FakeManager(
+        FakeClient(notifications), notifications, tmp_path, max_sessions=1
+    )
+    source = tmp_path / "Demo.v"
+    cached, cached_client = _cached_session(
+        manager, notifications, tmp_path, time.monotonic() - 20
+    )
+    manager._sessions[source] = cached
+
+    session, created = await manager._checkout_session(source, tmp_path)
+    session.lock.release()
+    await manager._release_session(session)
+
+    assert created is False
+    assert session is cached
+    assert cached_client.closed is False
+
+
+@pytest.mark.asyncio
+async def test_max_sessions_zero_keeps_all_sessions(tmp_path: Path) -> None:
+    notifications = SpyNotificationStore()
+    manager = FakeManager(FakeClient(notifications), notifications, tmp_path)
+    for name in ("A.v", "B.v", "C.v"):
+        session, _created = await manager._checkout_session(
+            tmp_path / name, tmp_path
+        )
+        session.lock.release()
+        await manager._release_session(session)
+
+    assert len(manager._sessions) == 3
 
 
 def test_workspace_inference_prefers_project_file(tmp_path: Path) -> None:

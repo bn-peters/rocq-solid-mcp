@@ -761,6 +761,10 @@ class RocqLspManager:
                 expired = self._pop_idle_sessions_locked()
                 session = self._sessions.get(session_key)
                 if session is None:
+                    # The evicted sessions are stopped in `finally`, before
+                    # the caller opens a document in the new one, so the new
+                    # process has loaded nothing yet while they still run.
+                    expired.extend(self._pop_lru_sessions_locked())
                     session = await self._create_session(workspace)
                     self._sessions[session_key] = session
                     created = True
@@ -952,6 +956,35 @@ class RocqLspManager:
             expired.append(session)
             del self._sessions[session_key]
         return expired
+
+    def _pop_lru_sessions_locked(self) -> list[RocqLspSession]:
+        """Make room for one new session under `max_sessions`.
+
+        Removes the least recently used idle sessions until fewer than
+        `max_sessions` remain. Sessions that are checking, queued, or locked
+        are never removed, so the limit is exceeded when all cached sessions
+        are busy.
+        """
+        limit = self.config.max_sessions
+        if limit <= 0:
+            return []
+
+        excess = len(self._sessions) - (limit - 1)
+        if excess <= 0:
+            return []
+        idle = sorted(
+            (
+                (session_key, session)
+                for session_key, session in self._sessions.items()
+                if session.active_requests == 0 and not session.lock.locked()
+            ),
+            key=lambda item: item[1].last_used_at,
+        )
+        evicted: list[RocqLspSession] = []
+        for session_key, session in idle[:excess]:
+            del self._sessions[session_key]
+            evicted.append(session)
+        return evicted
 
     async def _reset_session(self, session_key: Path) -> None:
         async with self._sessions_lock:
